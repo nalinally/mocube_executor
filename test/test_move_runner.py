@@ -7,9 +7,9 @@ from mocube_executor.move_runner import (
 )
 
 EDGE = 0.1131
-# ID0 の +y 側の ID1 を +x へ 1 マス。支えは ID2
-START = {0: (0, 0, 0), 1: (0, 1, 0), 2: (1, 0, 0)}
-END = {0: (0, 0, 0), 1: (1, 1, 0), 2: (1, 0, 0)}
+# ID0 の +x 側の ID1 を +y へ 1 マス。支えは ID2
+START = {0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 1, 0)}
+END = {0: (0, 0, 0), 1: (1, 1, 0), 2: (0, 1, 0)}
 NEW_CONTACT = (2, 'f')
 
 
@@ -28,7 +28,7 @@ def observe(positions, receptions=None, online=None):
 
 
 def at(progress, base=START):
-    return {**base, 1: (progress, 1, 0)}
+    return {**base, 1: (1, progress, 0)}
 
 
 def test_expected_receptions_only_for_new_contacts():
@@ -101,8 +101,8 @@ def test_fails_when_ir_never_comes_after_returning():
 
 
 def test_stops_at_one_cell_without_returning_when_blocked_ahead():
-    before = {**START, 3: (2, 1, 0)}
-    after = {**END, 3: (2, 1, 0)}
+    before = {**START, 3: (1, 2, 0)}
+    after = {**END, 3: (1, 2, 0)}
     r = runner(before=before, after=after)
     r.update(100.0, observe(before))
     assert r.update(100.9, observe(at(0.9, before))) == []
@@ -137,7 +137,7 @@ def test_stops_servos_when_module_goes_offline():
 
 def test_refuses_to_start_when_shape_differs_from_before():
     r = runner()
-    assert r.update(100.0, observe({**START, 2: (2, 0, 0)})) == []
+    assert r.update(100.0, observe({**START, 2: (0, 2, 0)})) == []
     assert r.status == Status.FAILED
     assert not r.started
     assert '手の前' in r.error
