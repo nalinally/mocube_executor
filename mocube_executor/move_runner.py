@@ -5,11 +5,11 @@ ROS に依存しないので単体テストできる。ノードは move_server.
 手をまたぐ状態は持たない。ID はすべて実機の ID。
 
 止め方:
-  1. サーボを手の指令の速さで回す。1 マスにかかる時間 (move.duration_s) の fast_ratio 倍たったら、
-     指令の大きさを slow_speed [deg] に落としてゆっくり回す
-     (行き過ぎないように。scripts/ir_return_test.py と同じ考え)
+  1. 指令の大きさを fast_speed [deg] にして fast_time [s] 回し、そのあと slow_speed [deg] に
+     落としてゆっくり回す (行き過ぎないように。scripts/straddle_move_test.py と同じ考え)
   2. 新しい接触の赤外線をすべて受け、全モジュールが目的の格子点に最も近ければ止める (速い間も、ゆっくりの間も)
-  3. 赤外線を受けないまま 1.5 マス進んだら、ゆっくりの速さで逆に回し、1 マスの位置まで戻して止める
+  3. 赤外線を受けないまま OVERSHOOT_CELLS (約 1.14) マス進んだら、ゆっくりの速さ (slow_speed) のまま
+     逆に回し、1 マスの位置まで戻して止める
      (戻っている間も 2 で止める)。2 マス先にモジュールがいる手は正面に突き当たって進めないので、
      戻らずに 1 マスの位置で止める
 止めたあと、位置のずれと赤外線を確かめる。どちらかが取れなければ失敗にする。
@@ -22,13 +22,15 @@ from mocube_estimator.geometry import contacts, FACES, POSITIVE_FACE
 import numpy as np
 
 STOP_ANGLE = 0.0  # 回転モードでは 0 で停止
-OVERSHOOT_CELLS = 1.5  # 手の向きにこれだけ進んだら戻り始める [マス]
+# 手の向きにこれだけ進んだら戻り始める [マス]。速さ 10 で 3.5 秒 + 速さ 3 で 5 秒 (50 deg·s) 進んだ位置。
+# 1 マスは速さ 10 で 3.5 秒 + 速さ 3 で 3 秒 (44 deg·s) (speed_gain_mm をそう決めた)
+OVERSHOOT_CELLS = 50.0 / 44.0
 RETURN_CELLS = 1.0     # 戻るときに止める位置 [マス]
 
 
 class Status(Enum):
     WAITING = 'waiting'    # 全モジュールの位置が揃うのを待っている
-    DRIVING = 'driving'    # サーボを手の指令の速さで回している
+    DRIVING = 'driving'    # サーボを速い指令 (fast_speed) で回している
     SLOW = 'slow'          # 指令を落としてゆっくり回し、赤外線を待っている
     RETURNING = 'returning'  # 行き過ぎたので逆に回している
     VERIFYING = 'verifying'  # 止めて、位置と赤外線の確認を待っている
@@ -74,7 +76,7 @@ class MoveRunner:
 
     def __init__(self, move, edge_length, position_tolerance, verify_timeout,
                  start_timeout, require_ir=True, drive_timeout_ratio=4.0,
-                 fast_ratio=0.9, slow_speed=30.0):
+                 fast_speed=10.0, fast_time=3.5, slow_speed=3.0):
         """
         パラメータ.
 
@@ -87,15 +89,17 @@ class MoveRunner:
           False なら赤外線を見ず、1 マス進んだ位置で止める
         drive_timeout_ratio: サーボを回し続けてよい時間 (速い区間とゆっくりの区間で 1 マス進む
           見込みの時間に対する倍率)。位置の推定が進まないときに回り続けないための上限
-        fast_ratio: 手の指令の速さで回す時間 (move.duration_s に対する倍率)
-        slow_speed: そのあとのゆっくりな回転指令の大きさ [deg]。手の指令が複数のサーボなら、
-          いちばん大きい指令がこの大きさになるよう、どれも同じ比で落とす (動きの向きを変えないため)。
-          手の指令より大きければ落とさない
+        fast_speed: 初めの速い回転指令の大きさ [deg]
+        fast_time: fast_speed で回す時間 [s]。0 なら初めからゆっくり
+        slow_speed: そのあとのゆっくりな回転指令の大きさ [deg]
+          fast_speed と slow_speed は、手の指令が複数のサーボなら、いちばん大きい指令がこの大きさに
+          なるよう、どれも同じ比で変える (動きの向きを変えないため)。手の指令より大きければ落とさない
         """
-        if slow_speed <= 0.0:
-            raise ValueError(f'slow_speed は 0 より大きくしてください: {slow_speed}')
-        if fast_ratio < 0.0:
-            raise ValueError(f'fast_ratio は 0 以上にしてください: {fast_ratio}')
+        if fast_speed <= 0.0 or slow_speed <= 0.0:
+            raise ValueError(
+                f'fast_speed と slow_speed は 0 より大きくしてください: {fast_speed}, {slow_speed}')
+        if fast_time < 0.0:
+            raise ValueError(f'fast_time は 0 以上にしてください: {fast_time}')
         self.move = move
         self.edge_length = edge_length
         self.position_tolerance = position_tolerance
@@ -103,9 +107,11 @@ class MoveRunner:
         self.start_timeout = start_timeout
         self.require_ir = require_ir
         self.drive_timeout_ratio = drive_timeout_ratio
-        self.fast_ratio = fast_ratio
+        self.fast_speed = fast_speed
+        self.fast_time = fast_time
         self.slow_speed = slow_speed
         largest = max((abs(angle) for _, _, angle in move.commands), default=0.0)
+        self._fast_scale = min(1.0, fast_speed / largest) if largest > 0.0 else 1.0
         self._slow_scale = min(1.0, slow_speed / largest) if largest > 0.0 else 1.0
         self.status = Status.WAITING
         self.error = ''
@@ -153,12 +159,17 @@ class MoveRunner:
         return self.stop()
 
     def expected_drive_s(self):
-        """速い区間とゆっくりの区間で 1 マス進む見込みの時間 [s]."""
-        fast = min(self.fast_ratio, 1.0)
-        return self.move.duration_s * (fast + (1.0 - fast) / self._slow_scale)
+        """速い区間とゆっくりの区間で 1 マス進む見込みの時間 [s]. duration_s は手の指令の速さでの時間."""
+        fast_cells = self.fast_time * self._fast_scale / self.move.duration_s
+        if fast_cells >= 1.0:
+            return self.move.duration_s / self._fast_scale
+        return self.fast_time + (1.0 - fast_cells) * self.move.duration_s / self._slow_scale
+
+    def _scaled_commands(self, scale, sign=1.0):
+        return [(m, s, sign * angle * scale) for m, s, angle in self.move.commands]
 
     def _slow_commands(self, sign=1.0):
-        return [(m, s, sign * angle * self._slow_scale) for m, s, angle in self.move.commands]
+        return self._scaled_commands(self._slow_scale, sign)
 
     def progress(self, observation):
         """動くモジュールが手の向きに何マス進んだか. 位置が分からなければ 0."""
@@ -182,12 +193,12 @@ class MoveRunner:
         if wrong:
             return self.fail(f'手の前の形と違います: 位置のずれ [m] {wrong}')
         self._start = now
-        self._slow_at = now + self.move.duration_s * self.fast_ratio
+        self._slow_at = now + self.fast_time
         self._deadline = now + self.expected_drive_s() * self.drive_timeout_ratio
-        self._driving = list(self.move.commands)
+        self._driving = self._scaled_commands(self._fast_scale)
         self.started = True
         self.status = Status.DRIVING
-        if now >= self._slow_at:  # fast_ratio が 0 なら初めからゆっくり
+        if now >= self._slow_at:  # fast_time が 0 なら初めからゆっくり
             return self._begin_slow()
         return self.active_commands
 

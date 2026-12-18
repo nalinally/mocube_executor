@@ -3,6 +3,7 @@ from mocube_executor.move_runner import (
     Move,
     MoveRunner,
     Observation,
+    OVERSHOOT_CELLS,
     Status,
 )
 import pytest
@@ -18,17 +19,17 @@ def move(before=START, after=END):
     return Move(1, dict(before), dict(after), [(0, 2, 100.0)], 1.0)
 
 
-def runner(require_ir=True, fast_ratio=10.0, slow_speed=100.0, drive_timeout_ratio=3.0,
-           commands=((0, 2, 100.0),), **kwargs):
-    """既定では速さを落とさない (止め方のテスト用). 2 段の速さは fast_ratio と slow_speed で."""
+def runner(require_ir=True, fast_speed=100.0, fast_time=10.0, slow_speed=100.0,
+           drive_timeout_ratio=3.0, commands=((0, 2, 100.0),), **kwargs):
+    """既定では速さを落とさない (止め方のテスト用). 2 段の速さは fast_* と slow_speed で."""
     m = move(**kwargs)
     m.commands = list(commands)
     return MoveRunner(m, EDGE, 0.01, 1.0, 1.0, require_ir,
-                      drive_timeout_ratio, fast_ratio, slow_speed)
+                      drive_timeout_ratio, fast_speed, fast_time, slow_speed)
 
 
 def two_speed(**kwargs):
-    return runner(fast_ratio=0.9, slow_speed=30.0, **kwargs)
+    return runner(fast_time=0.9, slow_speed=30.0, **kwargs)
 
 
 def observe(positions, receptions=None, online=None):
@@ -77,14 +78,14 @@ def test_does_not_stop_at_one_cell_without_ir():
     assert r.status == Status.DRIVING
 
 
-def test_returns_half_cell_after_overshoot_then_stops():
+def test_returns_to_one_cell_after_overshoot_then_stops():
     r = runner()
     r.update(100.0, observe(START))
-    assert r.update(101.4, observe(at(1.4))) == []
-    assert r.update(101.5, observe(at(1.5))) == [(0, 2, -100.0)]
+    assert r.update(101.4, observe(at(1.1))) == []
+    assert r.update(101.5, observe(at(1.14))) == [(0, 2, -100.0)]
     assert r.status == Status.RETURNING
     assert r.active_commands == [(0, 2, -100.0)]
-    assert r.update(101.7, observe(at(1.3))) == []
+    assert r.update(101.7, observe(at(1.05))) == []
     assert r.update(102.0, observe(at(1.0))) == [(0, 2, 0.0)]
     assert r.status == Status.VERIFYING
     assert r.active_commands == []
@@ -190,8 +191,8 @@ def test_returns_slowly_after_overshoot_in_slow_phase():
     assert r.status == Status.RETURNING
 
 
-def test_starts_slow_when_fast_ratio_is_zero():
-    r = runner(fast_ratio=0.0, slow_speed=30.0)
+def test_starts_slow_when_fast_time_is_zero():
+    r = runner(fast_time=0.0, slow_speed=30.0)
     assert r.update(100.0, observe(START)) == [(0, 2, 30.0)]
     assert r.status == Status.SLOW
 
@@ -213,7 +214,7 @@ def test_slow_speed_is_a_constant_shared_by_all_servos():
 
 
 def test_does_not_speed_up_when_slow_speed_is_larger():
-    r = runner(fast_ratio=0.5, slow_speed=300.0)
+    r = runner(fast_time=0.5, slow_speed=300.0)
     r.update(100.0, observe(START))
     assert r.update(100.5, observe(at(0.5))) == [(0, 2, 100.0)]
     assert r.status == Status.SLOW
@@ -222,3 +223,53 @@ def test_does_not_speed_up_when_slow_speed_is_larger():
 def test_rejects_bad_slow_speed():
     with pytest.raises(ValueError):
         runner(slow_speed=0.0)
+
+
+def test_rejects_bad_fast_speed_and_time():
+    with pytest.raises(ValueError):
+        runner(fast_speed=0.0)
+    with pytest.raises(ValueError):
+        runner(fast_time=-1.0)
+
+
+def test_defaults_drive_at_10_for_3_5_seconds_then_at_3():
+    m = move()
+    r = MoveRunner(m, EDGE, 0.01, 1.0, 1.0)
+    assert r.update(100.0, observe(START)) == [(0, 2, 10.0)]
+    assert r.status == Status.DRIVING
+    assert r.update(103.4, observe(at(0.3))) == []
+    assert r.update(103.5, observe(at(0.35))) == [(0, 2, 3.0)]
+    assert r.status == Status.SLOW
+    assert r.update(104.0, observe(at(0.4))) == []
+    assert r.update(110.0, observe(at(0.9), {NEW_CONTACT: (1, 110.0)})) == [(0, 2, 0.0)]
+    assert r.status == Status.VERIFYING
+
+
+def test_fast_speed_is_a_constant_shared_by_all_servos():
+    r = runner(fast_speed=10.0, fast_time=1.0, commands=[(0, 2, 200.0), (1, 4, -100.0)])
+    assert r.update(100.0, observe(START)) == [(0, 2, 10.0), (1, 4, -5.0)]
+
+
+def test_deadline_uses_fast_and_slow_speeds():
+    # 指令 100 で 1 マス 1 秒。速さ 10 で 2 秒 = 0.2 マス、残り 0.8 マスを速さ 5 で 16 秒、計 18 秒
+    r = runner(fast_speed=10.0, fast_time=2.0, slow_speed=5.0, drive_timeout_ratio=1.0)
+    assert r.expected_drive_s() == pytest.approx(18.0)
+    # 速い区間だけで 1 マス進むなら、その速さで 1 マスの時間
+    r = runner(fast_speed=50.0, fast_time=5.0, slow_speed=5.0)
+    assert r.expected_drive_s() == pytest.approx(2.0)
+
+
+def test_overshoot_is_50_over_44_cells():
+    assert OVERSHOOT_CELLS == pytest.approx((10 * 3.5 + 3 * 5) / (10 * 3.5 + 3 * 3))
+
+
+def test_defaults_return_at_3_all_the_way_back():
+    r = MoveRunner(move(), EDGE, 0.01, 1.0, 1.0)
+    r.update(100.0, observe(START))
+    r.update(103.5, observe(at(0.8)))
+    assert r.update(106.0, observe(at(1.14))) == [(0, 2, -3.0)]
+    assert r.status == Status.RETURNING
+    assert r.update(106.5, observe(at(1.1))) == []
+    assert r.active_commands == [(0, 2, -3.0)]
+    assert r.update(107.5, observe(at(1.0))) == [(0, 2, 0.0)]
+    assert r.status == Status.VERIFYING
