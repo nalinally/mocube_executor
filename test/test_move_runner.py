@@ -121,6 +121,17 @@ def test_stops_at_one_cell_without_returning_when_blocked_ahead():
     assert r.status == Status.VERIFYING
 
 
+def test_blocked_ahead_looks_at_every_moving_module():
+    # 先頭の ID1 の先は空いているが、同時に動く ID4 (離れた塊) の 2 マス先に ID3 がいる
+    before = {**START, 4: (3, 0, 0), 3: (3, 2, 0)}
+    after = {**END, 4: (3, 1, 0), 3: (3, 2, 0)}
+    assert runner(before=before, after=after)._blocked_ahead
+    # 一緒に動くモジュールが 2 マス先にいても、ふさがっているとはみなさない
+    before = {**START, 4: (1, 2, 0)}
+    after = {**END, 4: (1, 3, 0)}
+    assert not runner(before=before, after=after)._blocked_ahead
+
+
 def test_stops_at_one_cell_when_ir_is_not_required():
     r = runner(require_ir=False)
     r.update(100.0, observe(START))

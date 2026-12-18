@@ -121,8 +121,12 @@ class MoveRunner:
         self._expected = expected_receptions(move.before, move.after)
         self._source = np.array(move.before[move.module], dtype=float)
         self._direction = np.subtract(move.after[move.module], move.before[move.module])
-        beyond = tuple(int(v) for v in self._source + 2 * self._direction)
-        self._blocked_ahead = beyond in move.before.values()
+        # 動くモジュールのどれかの 2 マス先に、動かないモジュールがいるか (離れた塊を同時に動かす手もある)
+        moving = {i for i, cell in move.before.items() if move.after.get(i) != cell}
+        still = {cell for i, cell in move.before.items() if i not in moving}
+        self._blocked_ahead = any(
+            tuple(int(v) for v in np.add(move.before[i], 2 * self._direction)) in still
+            for i in moving)
         self._start = 0.0
         self._slow_at = 0.0  # ゆっくりに落とす時刻
 
