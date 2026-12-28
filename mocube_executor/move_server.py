@@ -57,6 +57,8 @@ class MoveServer(Node):
         self._fast_speed = self.declare_parameter('fast_speed_deg', 10.0).value
         self._fast_time = self.declare_parameter('fast_time', 3.5).value
         self._slow_speed = self.declare_parameter('slow_speed_deg', 3.0).value
+        # 上向きに動かすときの、本当の速さ / 指令どおりの速さ。state_estimator と揃える
+        self._up_speed_ratio = self.declare_parameter('up_speed_ratio', 0.855).value
         self._update_period = self.declare_parameter('update_period', 0.02).value
         self._keepalive_period = self.declare_parameter('keepalive_period', 0.2).value
         self._feedback_period = self.declare_parameter('feedback_period', 0.2).value
@@ -129,7 +131,8 @@ class MoveServer(Node):
         runner = MoveRunner(
             to_move(goal), self._edge_length_mm / 1000.0, self._tolerance_mm / 1000.0,
             self._verify_timeout, self._start_timeout, self._require_ir,
-            self._drive_timeout_ratio, self._fast_speed, self._fast_time, self._slow_speed)
+            self._drive_timeout_ratio, self._fast_speed, self._fast_time, self._slow_speed,
+            self._up_speed_ratio)
         self._runner = runner
         last_keepalive = last_feedback = time.monotonic()
         client_seen = time.monotonic()

@@ -284,3 +284,39 @@ def test_defaults_return_at_3_all_the_way_back():
     assert r.active_commands == [(0, 2, -3.0)]
     assert r.update(107.5, observe(at(1.0))) == [(0, 2, 0.0)]
     assert r.status == Status.VERIFYING
+
+
+def vertical(step, **kwargs):
+    """ID1 を step (+1 か -1) だけ上下に動かす手. 速さ 10 -> 3、上向きの速さは指令の 0.8 倍."""
+    before = {0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 0, step)}
+    after = {**before, 1: (1, 0, step)}
+    m = Move(1, before, after, [(0, 2, -10.0 * step)], 4.4)
+    return before, MoveRunner(m, EDGE, 0.01, 1.0, 1.0, True, 4.0, 10.0, 3.5, 3.0,
+                              up_speed_ratio=0.8, **kwargs)
+
+
+def test_up_commands_are_raised_but_not_when_returning_down():
+    before, r = vertical(1)
+    assert r.update(100.0, observe(before)) == [(0, 2, pytest.approx(-12.5))]
+    assert r.update(103.5, observe({**before, 1: (1, 0, 0.8)})) == [(0, 2, pytest.approx(-3.75))]
+    assert r.update(108.5, observe({**before, 1: (1, 0, 1.2)})) == [(0, 2, pytest.approx(3.0))]
+    assert r.status == Status.RETURNING
+
+
+def test_down_commands_are_raised_only_when_returning_up():
+    before, r = vertical(-1)
+    assert r.update(100.0, observe(before)) == [(0, 2, pytest.approx(10.0))]
+    assert r.update(103.5, observe({**before, 1: (1, 0, -0.8)})) == [(0, 2, pytest.approx(3.0))]
+    assert r.update(108.5, observe({**before, 1: (1, 0, -1.2)})) == [(0, 2, pytest.approx(-3.75))]
+
+
+def test_horizontal_commands_are_not_raised():
+    m = move()
+    r = MoveRunner(m, EDGE, 0.01, 1.0, 1.0, fast_speed=100.0, up_speed_ratio=0.8)
+    assert r.update(100.0, observe(START)) == [(0, 2, 100.0)]
+
+
+@pytest.mark.parametrize('ratio', [0.0, -1.0, 1.1])
+def test_rejects_bad_up_speed_ratio(ratio):
+    with pytest.raises(ValueError):
+        MoveRunner(move(), EDGE, 0.01, 1.0, 1.0, up_speed_ratio=ratio)

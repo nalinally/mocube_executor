@@ -6,7 +6,8 @@ ROS に依存しないので単体テストできる。ノードは move_server.
 
 止め方:
   1. 指令の大きさを fast_speed [deg] にして fast_time [s] 回し、そのあと slow_speed [deg] に
-     落としてゆっくり回す (行き過ぎないように。scripts/straddle_move_test.py と同じ考え)
+     落としてゆっくり回す (行き過ぎないように。scripts/straddle_move_test.py と同じ考え)。
+     上向き (+z) に動かすときは荷重で遅くなるので、指令を 1 / up_speed_ratio 倍にして補う
   2. 新しい接触の赤外線をすべて受け、全モジュールが目的の格子点に最も近ければ止める (速い間も、ゆっくりの間も)
   3. 赤外線を受けないまま OVERSHOOT_CELLS (約 1.14) マス進んだら、ゆっくりの速さ (slow_speed) のまま
      逆に回し、1 マスの位置まで戻して止める
@@ -76,7 +77,7 @@ class MoveRunner:
 
     def __init__(self, move, edge_length, position_tolerance, verify_timeout,
                  start_timeout, require_ir=True, drive_timeout_ratio=4.0,
-                 fast_speed=10.0, fast_time=3.5, slow_speed=3.0):
+                 fast_speed=10.0, fast_time=3.5, slow_speed=3.0, up_speed_ratio=1.0):
         """
         パラメータ.
 
@@ -94,12 +95,17 @@ class MoveRunner:
         slow_speed: そのあとのゆっくりな回転指令の大きさ [deg]
           fast_speed と slow_speed は、手の指令が複数のサーボなら、いちばん大きい指令がこの大きさに
           なるよう、どれも同じ比で変える (動きの向きを変えないため)。手の指令より大きければ落とさない
+        up_speed_ratio: 上向きに動かすときの、本当の速さ / 指令どおりの速さ (0 より大きく 1 以下)。
+          上向きの指令をこれで割る。位置の推定も同じ値で補正しておくこと (state_estimator の up_speed_ratio)
         """
         if fast_speed <= 0.0 or slow_speed <= 0.0:
             raise ValueError(
                 f'fast_speed と slow_speed は 0 より大きくしてください: {fast_speed}, {slow_speed}')
         if fast_time < 0.0:
             raise ValueError(f'fast_time は 0 以上にしてください: {fast_time}')
+        if not 0.0 < up_speed_ratio <= 1.0:
+            raise ValueError(
+                f'up_speed_ratio は 0 より大きく 1 以下にしてください: {up_speed_ratio}')
         self.move = move
         self.edge_length = edge_length
         self.position_tolerance = position_tolerance
@@ -110,6 +116,7 @@ class MoveRunner:
         self.fast_speed = fast_speed
         self.fast_time = fast_time
         self.slow_speed = slow_speed
+        self.up_speed_ratio = up_speed_ratio
         largest = max((abs(angle) for _, _, angle in move.commands), default=0.0)
         self._fast_scale = min(1.0, fast_speed / largest) if largest > 0.0 else 1.0
         self._slow_scale = min(1.0, slow_speed / largest) if largest > 0.0 else 1.0
@@ -170,6 +177,8 @@ class MoveRunner:
         return self.fast_time + (1.0 - fast_cells) * self.move.duration_s / self._slow_scale
 
     def _scaled_commands(self, scale, sign=1.0):
+        if sign * self._direction[2] > 0:  # 上向き (下向きの手で戻るときも)
+            scale = scale / self.up_speed_ratio
         return [(m, s, sign * angle * scale) for m, s, angle in self.move.commands]
 
     def _slow_commands(self, sign=1.0):
