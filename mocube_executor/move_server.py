@@ -10,6 +10,9 @@ ReentrantCallbackGroup で動かす。
 サーボが回り続けないための仕組み:
   - 回している指令を watchdog 付きで送り直す。このノードが落ちるとファームが止める
   - action クライアントが消えたら止める
+
+require_recording が true なら、録画の準備 (/recording/ready が true) ができるまで手を始めない。
+動き出す前の止まっている映像を残すため。始めた手は、録画が途中で止まっても続ける。
 """
 
 import signal
@@ -25,11 +28,13 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
+from std_msgs.msg import Bool
 
 ACTION_NAME = 'execute_move'
 # rclpy の action クライアントはこのトピックを購読する
 FEEDBACK_TOPIC = f'{ACTION_NAME}/_action/feedback'
 SAME_VALUE_TOLERANCE = 1e-6
+RECORDING_TIMEOUT = 2.0  # /recording/ready がこの時間 [s] 来なければ、録画していないとみなす
 
 
 def to_move(goal):
@@ -66,6 +71,9 @@ class MoveServer(Node):
         # device_manager と state_estimator
         self._min_subscribers = self.declare_parameter('min_servo_subscribers', 2).value
 
+        self._require_recording = self.declare_parameter('require_recording', False).value
+
+        self._recording_seen = None  # 最後に /recording/ready の true を受けた時刻
         self._observation = Observation()
         self._final_states = []
         self._lock = threading.Lock()
@@ -79,6 +87,9 @@ class MoveServer(Node):
             Modules, 'modules', self._on_modules, 10, callback_group=group)
         self._states_subscription = self.create_subscription(
             ModuleStates, 'module_states', self._on_module_states, 10, callback_group=group)
+        if self._require_recording:
+            self._recording_subscription = self.create_subscription(
+                Bool, '/recording/ready', self._on_recording, 1, callback_group=group)
         self._action_server = ActionServer(
             self, ExecuteMove, ACTION_NAME,
             execute_callback=self._execute,
@@ -96,6 +107,15 @@ class MoveServer(Node):
             s.id: (s.position.x, s.position.y, s.position.z)
             for s in msg.modules if s.localized}
         self._final_states = list(msg.modules)
+
+    def _on_recording(self, msg):
+        self._recording_seen = time.monotonic() if msg.data else None
+
+    def _recording_ready(self):
+        if not self._require_recording:
+            return True
+        seen = self._recording_seen
+        return seen is not None and time.monotonic() - seen < RECORDING_TIMEOUT
 
     def _on_goal(self, goal):
         with self._lock:
@@ -136,6 +156,8 @@ class MoveServer(Node):
         self._runner = runner
         last_keepalive = last_feedback = time.monotonic()
         client_seen = time.monotonic()
+        if not self._recording_ready():
+            self.get_logger().info('録画の準備を待っています')
 
         while not runner.finished:
             if self._closing:
@@ -152,7 +174,9 @@ class MoveServer(Node):
                     'action クライアントが消えたので止めました')
 
             ready = self._publisher.get_subscription_count() >= self._min_subscribers
-            observation = self._observation if ready else Observation()
+            # 位置を渡さなければ、runner は手を始めずに待つ
+            recording = runner.started or self._recording_ready()
+            observation = self._observation if ready and recording else Observation()
             self._send(runner.update(time.time(), observation))
 
             if monotonic - last_keepalive >= self._keepalive_period:
@@ -169,7 +193,11 @@ class MoveServer(Node):
             return self._finish(goal_handle, ExecuteMove.Result.SUCCEEDED, '')
         outcome = (ExecuteMove.Result.FAILED if runner.started
                    else ExecuteMove.Result.PRECONDITION_FAILED)
-        return self._finish(goal_handle, outcome, runner.error)
+        error = runner.error
+        if not runner.started and not self._recording_ready():
+            error = ('録画の準備ができていないため、始めませんでした。カメラを確かめてください '
+                     '(録画なしで動かすときは real.launch.py に video:=false)')
+        return self._finish(goal_handle, outcome, error)
 
     def _finish(self, goal_handle, outcome, message):
         result = ExecuteMove.Result(
