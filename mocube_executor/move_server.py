@@ -4,6 +4,8 @@ move_server ノード: 1 手を実行する action サーバ (execute_move).
 /modules の赤外線と /module_states の位置を見てサーボを止める (止め方は move_runner.py)。
 同時に実行するのは 1 手だけで、実行中の新しいゴールは断る。
 
+カメラで確かめられた位置 (/vision/used) があれば、赤外線ではなく位置で止める。
+
 実行中のコールバックが購読を止めないよう、MultiThreadedExecutor と
 ReentrantCallbackGroup で動かす。
 
@@ -21,7 +23,7 @@ import time
 
 from mocube_executor.move_runner import Move, MoveRunner, Observation, Status
 from mocube_msgs.action import ExecuteMove
-from mocube_msgs.msg import Modules, ModuleStates, ServoCommand, ServoCommands
+from mocube_msgs.msg import MeasuredStates, Modules, ModuleStates, ServoCommand, ServoCommands
 import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -64,6 +66,19 @@ class MoveServer(Node):
         self._slow_speed = self.declare_parameter('slow_speed_deg', 3.0).value
         # 上向きに動かすときの、本当の速さ / 指令どおりの速さ。state_estimator と揃える
         self._up_speed_ratio = self.declare_parameter('up_speed_ratio', 0.855).value
+        # カメラで位置を確かめられているときの止め方 (move_runner.py)
+        self._vision = {
+            'use_vision': self.declare_parameter('use_vision', True).value,
+            'slow_distance': self.declare_parameter('slow_distance_cells', 0.1).value,
+            'vision_tolerance': self.declare_parameter('vision_tolerance_mm', 2.0).value / 1000.0,
+            'vision_accept': self.declare_parameter('vision_accept_mm', 3.0).value / 1000.0,
+            'search_range': self.declare_parameter('search_range_mm', 3.0).value / 1000.0,
+            'stall_time': self.declare_parameter('stall_time', 1.0).value,
+            'vision_timeout': self.declare_parameter('vision_timeout', 1.0).value,
+            'settle_time': self.declare_parameter('settle_time', 0.5).value,
+            'ir_wait': self.declare_parameter('ir_wait', 1.0).value,
+            'stop_lead': self.declare_parameter('stop_lead_mm', 0.0).value / 1000.0,
+        }
         self._update_period = self.declare_parameter('update_period', 0.02).value
         self._keepalive_period = self.declare_parameter('keepalive_period', 0.2).value
         self._feedback_period = self.declare_parameter('feedback_period', 0.2).value
@@ -87,6 +102,8 @@ class MoveServer(Node):
             Modules, 'modules', self._on_modules, 10, callback_group=group)
         self._states_subscription = self.create_subscription(
             ModuleStates, 'module_states', self._on_module_states, 10, callback_group=group)
+        self._measured_subscription = self.create_subscription(
+            MeasuredStates, 'vision/used', self._on_measured, 10, callback_group=group)
         if self._require_recording:
             self._recording_subscription = self.create_subscription(
                 Bool, '/recording/ready', self._on_recording, 1, callback_group=group)
@@ -107,6 +124,9 @@ class MoveServer(Node):
             s.id: (s.position.x, s.position.y, s.position.z)
             for s in msg.modules if s.localized}
         self._final_states = list(msg.modules)
+
+    def _on_measured(self, msg):
+        self._observation.measured = {m.id: tuple(m.t) for m in msg.modules}
 
     def _on_recording(self, msg):
         self._recording_seen = time.monotonic() if msg.data else None
@@ -152,7 +172,7 @@ class MoveServer(Node):
             to_move(goal), self._edge_length_mm / 1000.0, self._tolerance_mm / 1000.0,
             self._verify_timeout, self._start_timeout, self._require_ir,
             self._drive_timeout_ratio, self._fast_speed, self._fast_time, self._slow_speed,
-            self._up_speed_ratio)
+            self._up_speed_ratio, **self._vision)
         self._runner = runner
         last_keepalive = last_feedback = time.monotonic()
         client_seen = time.monotonic()
@@ -178,6 +198,8 @@ class MoveServer(Node):
             recording = runner.started or self._recording_ready()
             observation = self._observation if ready and recording else Observation()
             self._send(runner.update(time.time(), observation))
+            while runner.notes:
+                self.get_logger().info(runner.notes.pop(0))
 
             if monotonic - last_keepalive >= self._keepalive_period:
                 last_keepalive = monotonic
@@ -190,7 +212,7 @@ class MoveServer(Node):
             time.sleep(self._update_period)
 
         if runner.status == Status.DONE:
-            return self._finish(goal_handle, ExecuteMove.Result.SUCCEEDED, '')
+            return self._finish(goal_handle, ExecuteMove.Result.SUCCEEDED, runner.warning)
         outcome = (ExecuteMove.Result.FAILED if runner.started
                    else ExecuteMove.Result.PRECONDITION_FAILED)
         error = runner.error
