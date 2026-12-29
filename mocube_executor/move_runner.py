@@ -90,7 +90,7 @@ class MoveRunner:
     1 手を進める.
 
     update() を周期的に呼ぶと、今送るべきサーボ指令 [(ID, サーボ, 回転指令), ...] を返す。
-    時刻は赤外線の受信時刻と同じ UNIX time [s]。
+    時刻は Observation の時刻と同じ時計で渡す [s]。UNIX 時刻は飛ぶことがあるので、move_server は飛ばない時計を使う。
     """
 
     def __init__(self, move, edge_length, position_tolerance, verify_timeout,

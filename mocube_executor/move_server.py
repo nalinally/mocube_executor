@@ -21,6 +21,7 @@ import signal
 import threading
 import time
 
+from mocube_estimator.steady import SteadyReceptions
 from mocube_executor.move_runner import Move, MoveRunner, Observation, Status
 from mocube_msgs.action import ExecuteMove
 from mocube_msgs.msg import MeasuredStates, Modules, ModuleStates, ServoCommand, ServoCommands
@@ -89,6 +90,7 @@ class MoveServer(Node):
         self._require_recording = self.declare_parameter('require_recording', False).value
 
         self._recording_seen = None  # 最後に /recording/ready の true を受けた時刻
+        self._receptions = SteadyReceptions()
         self._observation = Observation()
         self._final_states = []
         self._lock = threading.Lock()
@@ -116,8 +118,8 @@ class MoveServer(Node):
 
     def _on_modules(self, msg):
         self._observation.online = {m.id for m in msg.modules if m.online}
-        self._observation.receptions = {
-            (m.id, r.face): (r.address, r.t) for m in msg.modules for r in m.receivers}
+        self._observation.receptions = self._receptions.update({
+            (m.id, r.face): (r.address, r.t) for m in msg.modules for r in m.receivers})
 
     def _on_module_states(self, msg):
         self._observation.positions = {
@@ -126,7 +128,10 @@ class MoveServer(Node):
         self._final_states = list(msg.modules)
 
     def _on_measured(self, msg):
-        self._observation.measured = {m.id: tuple(m.t) for m in msg.modules}
+        # msg.t と同じ時計なので、差は時計が飛んでも正しい
+        now = time.monotonic()
+        self._observation.measured = {
+            m.id: tuple(now - (msg.t - t) if t > 0.0 else 0.0 for t in m.t) for m in msg.modules}
 
     def _on_recording(self, msg):
         self._recording_seen = time.monotonic() if msg.data else None
@@ -197,7 +202,7 @@ class MoveServer(Node):
             # 位置を渡さなければ、runner は手を始めずに待つ
             recording = runner.started or self._recording_ready()
             observation = self._observation if ready and recording else Observation()
-            self._send(runner.update(time.time(), observation))
+            self._send(runner.update(time.monotonic(), observation))
             while runner.notes:
                 self.get_logger().info(runner.notes.pop(0))
 
