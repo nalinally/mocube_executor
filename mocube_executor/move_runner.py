@@ -17,7 +17,7 @@ ROS に依存しないので単体テストできる。ノードは move_server.
 カメラが無いときの止め方:
   1. 指令の大きさを fast_speed [deg] にして fast_time [s] 回し、そのあと slow_speed [deg] に
      落としてゆっくり回す (行き過ぎないように。scripts/straddle_move_test.py と同じ考え)。
-     上向き (+z) に動かすときは荷重で遅くなるので、指令を 1 / up_speed_ratio 倍にして補う
+     床に対して上がる手では荷重で遅くなるので、指令を 1 / up_speed_ratio 倍にして補う
   2. 新しい接触の赤外線をすべて受け、全モジュールが目的の格子点に最も近ければ止める (速い間も、ゆっくりの間も)
   3. 赤外線を受けないまま OVERSHOOT_CELLS (約 1.14) マス進んだら、ゆっくりの速さ (slow_speed) のまま
      逆に回し、1 マスの位置まで戻して止める
@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from mocube_estimator.geometry import contacts, FACES, POSITIVE_FACE
+from mocube_estimator.ground import stays
 import numpy as np
 
 STOP_ANGLE = 0.0  # 回転モードでは 0 で停止
@@ -178,6 +179,10 @@ class MoveRunner:
         self._blocked_ahead = any(
             tuple(int(v) for v in np.add(move.before[i], 2 * self._direction)) in still
             for i in moving)
+        # 床に対して上がる向き (1: 手の向きに進むと上がる、-1: 下がる、0: 横)。原点のモジュールが上がる手では、
+        # ほかの座標が下がる
+        rises = 1.0 if moving - stays(move.before, moving, self._direction) else -1.0
+        self._rise = rises * float(np.sign(self._direction[2]))
         self._start = 0.0
         self._length = float(np.linalg.norm(self._direction)) * edge_length  # 手の長さ [m]
         self._by_vision = False    # カメラの位置で動かしているか
@@ -231,7 +236,7 @@ class MoveRunner:
         return self.fast_time + (1.0 - fast_cells) * self.move.duration_s / self._slow_scale
 
     def _scaled_commands(self, scale, sign=1.0):
-        if sign * self._direction[2] > 0 and not self._by_vision:  # 上向き (下向きの手で戻るときも)
+        if sign * self._rise > 0 and not self._by_vision:  # 上向き (下向きの手で戻るときも)
             scale = scale / self.up_speed_ratio
         return [(m, s, sign * angle * scale) for m, s, angle in self.move.commands]
 
@@ -405,7 +410,7 @@ class MoveRunner:
                 if now < stopped_at + self.settle_time + self.ir_wait:
                     return []
                 # 正面に突き当たる手と下向きの手 (床がある) は、行き過ぎる側には動かさない
-                ahead = not self._blocked_ahead and self._direction[2] >= 0
+                ahead = not self._blocked_ahead and self._rise >= 0
                 self._searches = [self.search_range] * ahead + [-self.search_range]
                 self._adjusts = 0
                 return self._begin_adjusting(

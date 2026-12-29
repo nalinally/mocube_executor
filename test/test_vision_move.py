@@ -100,7 +100,8 @@ def test_succeeds_with_a_warning_when_ir_never_comes():
 
 
 def test_does_not_go_past_the_target_when_blocked_or_going_down():
-    for kwargs in ({'after_extra': {3: (1, 2, 0)}}, {'axis': 2, 'sign': -1}):
+    for kwargs in ({'after_extra': {3: (1, 2, 0)}},
+                   {'axis': 2, 'sign': -1, 'after_extra': {3: (0, 0, -1)}}):
         bench = Bench(ir=lambda offset: False, delay=0.0, **kwargs)
         highest = []
         update = bench.runner.update

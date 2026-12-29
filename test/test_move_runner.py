@@ -310,6 +310,14 @@ def test_down_commands_are_raised_only_when_returning_up():
     assert r.update(108.5, observe({**before, 1: (1, 0, -1.2)})) == [(0, 2, pytest.approx(-3.75))]
 
 
+def test_down_commands_are_raised_when_the_other_side_is_rising():
+    # 床に 2 台。ID1 の座標が下がるのは、ID0 が上がるということ
+    before = {0: (0, 0, 0), 1: (1, 0, 0)}
+    m = Move(1, before, {**before, 1: (1, 0, -1)}, [(0, 2, 10.0)], 4.4)
+    r = MoveRunner(m, EDGE, 0.01, 1.0, 1.0, up_speed_ratio=0.8)
+    assert r.update(100.0, observe(before)) == [(0, 2, pytest.approx(12.5))]
+
+
 def test_horizontal_commands_are_not_raised():
     m = move()
     r = MoveRunner(m, EDGE, 0.01, 1.0, 1.0, fast_speed=100.0, up_speed_ratio=0.8)
